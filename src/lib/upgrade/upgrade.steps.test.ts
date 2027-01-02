@@ -650,6 +650,98 @@ it('/ (GET)', () => request(app.getHttpServer()).get(path.posix.join('/')));
     });
   });
 
+  describe('imports from "dist"', () => {
+    const DECLARATIONS = {
+      'node_modules/@nestjs/config/dist/index.d.ts': `export * from './config.service.js';
+export * from './interfaces';
+export { registerAs as register } from './utils';
+`,
+      'node_modules/@nestjs/config/dist/config.service.d.ts': `export declare class ConfigService {}
+export declare const CONFIG: unique symbol;
+`,
+      'node_modules/@nestjs/config/dist/interfaces/index.d.ts': `export type ConfigFactory = () => object;
+`,
+    };
+
+    it.each([
+      ["import { ConfigService } from '@nestjs/config/dist';"],
+      [
+        'import { CONFIG as KEY } from "@nestjs/config/dist/config.service.js";',
+      ],
+      ["import type { ConfigFactory } from '@nestjs/config/dist/interfaces';"],
+      ["export { register } from '@nestjs/config/dist/utils';"],
+    ])('should rewrite "%s"', async (statement) => {
+      const tree = await run(
+        createProject({ ...DECLARATIONS, 'src/a.ts': `${statement}\n` }),
+      );
+
+      expect(read(tree, '/src/a.ts')).toBe(
+        `${statement.replace(/\/dist[^'"]*/, '')}\n`,
+      );
+      expect(output()).toContain(
+        '/src/a.ts: replaced imports from a "dist" folder, which v12 packages no longer expose, with "@nestjs/config"',
+      );
+      expect(output()).not.toContain('/src/a.ts uses');
+    });
+
+    it.each([
+      [
+        "import { SchemaObject } from '@nestjs/swagger/dist/interfaces/open-api-spec.interface';",
+        '@nestjs/swagger',
+      ],
+      [
+        "import { ReadonlyVisitor } from '@nestjs/swagger/dist/plugin';",
+        '@nestjs/swagger/plugin',
+      ],
+      [
+        "import { NestWorkerOptions } from '@nestjs/bullmq/dist/interfaces/worker-options.interface';",
+        '@nestjs/bullmq',
+      ],
+      [
+        "import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';",
+        '@nestjs/event-emitter',
+      ],
+    ])('should rewrite "%s", which v12 exports', async (statement, target) => {
+      const tree = await run(createProject({ 'src/a.ts': `${statement}\n` }));
+
+      expect(read(tree, '/src/a.ts')).toBe(
+        `${statement.replace(/@nestjs[^']*/, target)}\n`,
+      );
+    });
+
+    it.each([
+      ["import { ConfigService, Host } from '@nestjs/config/dist';"],
+      ["import * as config from '@nestjs/config/dist';"],
+      ["import * as constants from '@nestjs/event-emitter/dist/constants';"],
+      ["import '@nestjs/config/dist';"],
+      ["export * from '@nestjs/config/dist';"],
+      ["jest.mock('@nestjs/config/dist');"],
+      ["import { TypeOrmModule } from '@nestjs/typeorm/dist';"],
+    ])('should report "%s"', async (statement) => {
+      const content = `${statement}\n`;
+      const tree = await run(
+        createProject({ ...DECLARATIONS, 'src/a.ts': content }),
+      );
+
+      expect(read(tree, '/src/a.ts')).toBe(content);
+      expect(output()).toMatch(
+        /\/src\/a\.ts uses "@nestjs\/[\w-]+\/dist(\/constants)?", which v12 no longer exposes/,
+      );
+    });
+
+    it('should leave comments and packages that expose the folder alone', async () => {
+      const content = `// import { ConfigService } from '@nestjs/config/dist';
+import { Int } from '@nestjs/graphql/dist/index.js';
+`;
+      const tree = await run(
+        createProject({ ...DECLARATIONS, 'src/a.ts': content }),
+      );
+
+      expect(read(tree, '/src/a.ts')).toBe(content);
+      expect(output()).not.toContain('/src/a.ts');
+    });
+  });
+
   describe('observe (monorepo)', () => {
     it('should wire every application project with its name as serviceId', async () => {
       const main = (
